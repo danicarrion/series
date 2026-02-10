@@ -87,6 +87,10 @@
 
         .add-row .spacer { flex: 1; }
 
+        button, input {
+            touch-action: manipulation;
+        }
+
         .btn {
             padding: 10px 18px;
             border: none;
@@ -96,7 +100,6 @@
             cursor: pointer;
             transition: transform 0.1s, opacity 0.1s;
             -webkit-tap-highlight-color: transparent;
-            user-select: none;
         }
         .btn:active { transform: scale(0.95); }
 
@@ -187,11 +190,13 @@
             background: #BDBDBD;
             box-shadow: none;
             cursor: not-allowed;
+            pointer-events: none;
         }
         .btn-play svg {
             width: 26px; height: 26px;
             fill: #fff;
             margin-left: 3px;
+            pointer-events: none;
         }
 
         /* --- Timer display --- */
@@ -336,7 +341,7 @@
                 <input type="number" id="in-sec" min="0" max="59" value="0" inputmode="numeric">
                 <span class="unit">seg</span>
                 <span class="spacer"></span>
-                <button class="btn btn-primary" id="btn-add">Añadir</button>
+                <button type="button" class="btn btn-primary" id="btn-add">Añadir</button>
             </div>
         </div>
 
@@ -346,7 +351,7 @@
         </div>
 
         <div class="play-section">
-            <button class="btn-play" id="btn-play" disabled>
+            <button type="button" class="btn-play" id="btn-play" disabled>
                 <svg viewBox="0 0 24 24"><polygon points="6,3 20,12 6,21"/></svg>
             </button>
         </div>
@@ -360,8 +365,9 @@
             <div class="timer-countdown" id="countdown">00:00</div>
             <div class="progress-bar"><div class="progress-fill" id="progress"></div></div>
             <div class="playback-btns">
-                <button class="btn btn-primary" id="btn-pause">⏸ Pausa</button>
-                <button class="btn btn-danger" id="btn-reset">⏹ Reiniciar</button>
+                <button type="button" class="btn btn-primary" id="btn-pause">⏸ Pausa</button>
+                <button type="button" class="btn btn-ghost" id="btn-skip">⏭ Saltar</button>
+                <button type="button" class="btn btn-danger" id="btn-reset">⏹ Reiniciar</button>
             </div>
         </div>
 
@@ -377,8 +383,8 @@
         <h2>¿Cuántas repeticiones?</h2>
         <input type="number" id="in-reps" min="1" max="999" value="1" inputmode="numeric">
         <div class="modal-btns">
-            <button class="btn btn-ghost" id="btn-cancel">Cancelar</button>
-            <button class="btn btn-primary" id="btn-start">Empezar</button>
+            <button type="button" class="btn btn-ghost" id="btn-cancel">Cancelar</button>
+            <button type="button" class="btn btn-primary" id="btn-start">Empezar</button>
         </div>
     </div>
 </div>
@@ -420,6 +426,7 @@
         btnAdd:     $('btn-add'),
         btnPlay:    $('btn-play'),
         btnPause:   $('btn-pause'),
+        btnSkip:    $('btn-skip'),
         btnReset:   $('btn-reset'),
         btnCancel:  $('btn-cancel'),
         btnStart:   $('btn-start'),
@@ -438,14 +445,14 @@
     }
 
     function save() {
-        try { localStorage.setItem('iv_intervals', JSON.stringify(S.intervals)); } catch {}
+        try { localStorage.setItem('iv_intervals', JSON.stringify(S.intervals)); } catch(_) {}
     }
 
     function load() {
         try {
             const d = localStorage.getItem('iv_intervals');
             if (d) S.intervals = JSON.parse(d);
-        } catch {}
+        } catch(_) {}
     }
 
     // ── Interval CRUD ──────────────────────────────────────
@@ -485,7 +492,7 @@
             li.innerHTML =
                 '<span class="interval-num">' + (i + 1) + '</span>' +
                 '<span class="interval-dur">' + fmt(sec) + '</span>' +
-                '<button class="btn-del" data-i="' + i + '">\u00d7</button>';
+                '<button type="button" class="btn-del" data-i="' + i + '">\u00d7</button>';
             list.appendChild(li);
         });
 
@@ -550,7 +557,7 @@
     // ── Wake Lock ──────────────────────────────────────────
     async function acquireWake() {
         if ('wakeLock' in navigator) {
-            try { S.wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+            try { S.wakeLock = await navigator.wakeLock.request('screen'); } catch(_) {}
         }
     }
     function releaseWake() {
@@ -568,6 +575,7 @@
         el.playView.classList.remove('hidden');
         el.countdown.classList.remove('finished');
         el.btnPause.classList.remove('hidden');
+        el.btnSkip.classList.remove('hidden');
         el.btnPause.textContent = '⏸ Pausa';
         el.btnReset.textContent = '⏹ Reiniciar';
 
@@ -637,6 +645,7 @@
         el.countdown.classList.add('finished');
         el.progress.style.width = '100%';
         el.btnPause.classList.add('hidden');
+        el.btnSkip.classList.add('hidden');
         el.btnReset.textContent = 'Volver';
         el.roundInfo.textContent = '';
         el.intInfo.textContent = '¡Serie completada!';
@@ -667,6 +676,15 @@
         S.timerId = setInterval(tick, 120);
         tick();
         el.btnPause.textContent = '⏸ Pausa';
+    }
+
+    function skip() {
+        if (S.mode !== 'playing' && S.mode !== 'paused') return;
+        if (S.timerId) { clearInterval(S.timerId); S.timerId = null; }
+        // Reuse the same logic as when an interval finishes naturally
+        S.mode = 'playing';
+        el.btnPause.textContent = '⏸ Pausa';
+        onSegmentDone();
     }
 
     function reset() {
@@ -713,11 +731,23 @@
         el.timerCard.classList.add('flash');
     }
 
-    // ── Events ─────────────────────────────────────────────
-    el.btnAdd.addEventListener('click', addInterval);
+    // ── iOS touch fix: use touchend as primary, click as fallback ──
+    function tap(elem, fn) {
+        elem.addEventListener('touchend', function (e) {
+            e.preventDefault();
+            fn.call(this, e);
+        }, {passive: false});
+        elem.addEventListener('click', fn);
+    }
 
-    el.editList.addEventListener('click', function (e) {
-        const btn = e.target.closest('.btn-del');
+    // Enable :active pseudo-class on iOS
+    document.addEventListener('touchstart', function () {}, {passive: true});
+
+    // ── Events ─────────────────────────────────────────────
+    tap(el.btnAdd, addInterval);
+
+    tap(el.editList, function (e) {
+        var btn = e.target.closest ? e.target.closest('.btn-del') : null;
         if (btn) removeInterval(parseInt(btn.dataset.i));
     });
 
@@ -728,15 +758,16 @@
         if (e.key === 'Enter') addInterval();
     });
 
-    el.btnPlay.addEventListener('click', function () {
+    tap(el.btnPlay, function () {
+        if (el.btnPlay.disabled) return;
         ensureAudio();
         showModal();
     });
 
-    el.btnCancel.addEventListener('click', hideModal);
+    tap(el.btnCancel, hideModal);
 
-    el.btnStart.addEventListener('click', function () {
-        const r = Math.max(1, parseInt(el.inReps.value) || 1);
+    tap(el.btnStart, function () {
+        var r = Math.max(1, parseInt(el.inReps.value) || 1);
         hideModal();
         startPlayback(r);
     });
@@ -745,14 +776,16 @@
         if (e.key === 'Enter') el.btnStart.click();
     });
 
-    el.btnPause.addEventListener('click', function () {
+    tap(el.btnPause, function () {
         if (S.mode === 'playing') pause();
         else if (S.mode === 'paused') resume();
     });
 
-    el.btnReset.addEventListener('click', reset);
+    tap(el.btnSkip, skip);
 
-    el.modalOv.addEventListener('click', function (e) {
+    tap(el.btnReset, reset);
+
+    tap(el.modalOv, function (e) {
         if (e.target === el.modalOv) hideModal();
     });
 
